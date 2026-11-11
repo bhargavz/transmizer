@@ -89,15 +89,20 @@ Type is resolved in this order:
 |---|---|---|
 | 1 | `--type` flag | `--type medical` |
 | 2 | Filename pattern | `1on1_alice.m4a`, `doctor_checkup.wav` |
-| 3 | LLM inference | reads first ~300 words of transcript |
+| 3 | LLM inference | reads excerpts from the start, middle and end of the transcript |
 | 4 | Fallback | `general` |
 
-**Filename patterns:**
+**Filename patterns** (first match wins, top to bottom):
 
 | Pattern | Type |
 |---|---|
 | `1on1_*`, `oneone_*`, `1-on-1_*` | `1on1` |
 | `doctor_*`, `medical_*`, `clinic_*`, `appt_*` | `medical` |
+| `status_*` | `status` |
+| `brainstorm_*`, `ideation_*`, `requirements_*` | `brainstorm` |
+| `demo_*`, `techtalk_*` | `demo` |
+| `townhall_*`, `allhands_*`, `ama_*` | `townhall` |
+| `review_*`, `qbr_*` | `review` |
 | `meeting_*`, `sync_*`, `standup_*`, `retro_*`, `team_*` | `work` |
 
 ## Prompt templates
@@ -106,18 +111,27 @@ Each meeting type has a prompt in `prompts/`:
 
 ```
 prompts/
-  work.md       team meetings, standups, syncs
-  1on1.md       one-on-one conversations
-  medical.md    doctor visits, appointments
-  general.md    catch-all fallback
+  work.md        general work meetings and project syncs
+  status.md      recurring team status: milestones, progress, blockers, goals
+  brainstorm.md  ideation and requirements sessions: attributed ideas, tiers, open questions
+  demo.md        demo days and tech talks: problem, approach, results per presenter
+  townhall.md    town halls, all-hands, AMAs: announcements, numbers, dates, Q&A
+  review.md      multi-team engineering/programme reviews: status and risks per team
+  1on1.md        one-on-one conversations
+  medical.md     doctor visits, appointments
+  general.md     catch-all fallback
 ```
 
 Edit these freely — they're plain markdown with two placeholders:
 
-- `{date}` — today's date (YYYY-MM-DD)
+- `{date}` — the recording date (YYYY-MM-DD)
 - `{transcript}` — the full transcript text
 
-**Adding a new type:** create `prompts/lecture.md` and the LLM classifier will automatically start detecting and routing to it.
+**Adding a new type:** create `prompts/lecture.md` and the LLM classifier will automatically start detecting and routing to it. Start the file with a one-line hint so the classifier knows when to pick it; the line is removed before the prompt is sent for summarisation:
+
+```markdown
+<!-- classify: lecture or class where one speaker teaches a topic -->
+```
 
 ## Configuration
 

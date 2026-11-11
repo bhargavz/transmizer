@@ -50,12 +50,23 @@ TYPE_PATTERNS: dict[str, re.Pattern] = {
         r"|dentist|physio|hospital|checkup|check[-_]up",
         re.I,
     ),
+    # Specific work types come before the catch-all "work" pattern: first match wins.
+    "status": re.compile(r"status", re.I),
+    "brainstorm": re.compile(r"brainstorm|ideation|requirements", re.I),
+    "demo": re.compile(r"demo|tech[-_ ]?talk|show[-_ ]?and[-_ ]?tell", re.I),
+    "townhall": re.compile(r"town[-_ ]?hall|all[-_ ]?hands|(?<![a-z])ama(?![a-z])", re.I),
+    "review": re.compile(r"review|qbr", re.I),
     "work": re.compile(
         r"meeting|standup|stand[-_]?up|sync|retro|sprint|kickoff|kick[-_]?off"
-        r"|team|weekly|monthly|quarterly|review|planning|grooming|scrum|agile",
+        r"|team|weekly|monthly|quarterly|planning|grooming|scrum|agile",
         re.I,
     ),
 }
+
+# Optional first line of a prompt file: `<!-- classify: one-line description -->`.
+# It tells the type classifier what the template is for and is stripped before
+# the prompt is sent for summarisation.
+_CLASSIFY_RE = re.compile(r"\A\s*<!--\s*classify:\s*(.*?)\s*-->\s*", re.S)
 
 DEFAULT_CONFIG = {
     "whisper": {
@@ -92,8 +103,17 @@ def build_prompt(meeting_type: str, date: str, transcript: str) -> str:
     if not prompt_file.exists():
         print(f"ERROR: prompt file not found: {prompt_file}", file=sys.stderr)
         sys.exit(1)
-    template = prompt_file.read_text(encoding="utf-8")
+    template = _CLASSIFY_RE.sub("", prompt_file.read_text(encoding="utf-8"), count=1)
     return template.replace("{date}", date).replace("{transcript}", transcript)
+
+
+def type_descriptions() -> dict[str, str]:
+    """Map each prompts/*.md stem to its `<!-- classify: ... -->` hint ('' if none)."""
+    out: dict[str, str] = {}
+    for p in sorted(PROMPTS_DIR.glob("*.md")):
+        m = _CLASSIFY_RE.match(p.read_text(encoding="utf-8"))
+        out[p.stem] = " ".join(m.group(1).split()) if m else ""
+    return out
 
 
 # ─── config ───────────────────────────────────────────────────────────────────
@@ -174,22 +194,37 @@ def group_files(files: list[Path], max_gap_minutes: float) -> list[list[Path]]:
 
 
 def infer_meeting_type(transcript: str, cfg: dict) -> str:
-    """Classify the recording type from a short transcript excerpt via LLM."""
-    available = [p.stem for p in sorted(PROMPTS_DIR.glob("*.md"))]
-    if not available:
+    """Classify the recording type from transcript excerpts via LLM."""
+    types = type_descriptions()
+    if not types:
         return "general"
+    available = list(types)
 
-    excerpt = " ".join(transcript.split()[:300])
+    # Openings are mostly greetings, so sample the start, middle and end.
+    words = transcript.split()
+    head, middle, tail = 250, 200, 100
+    if len(words) <= head + middle + tail:
+        excerpt = " ".join(words)
+    else:
+        mid = len(words) // 2
+        excerpt = "\n[...]\n".join([
+            " ".join(words[:head]),
+            " ".join(words[mid - middle // 2: mid + middle // 2]),
+            " ".join(words[-tail:]),
+        ])
+
     types_str = ", ".join(available)
+    types_block = "\n".join(f"- {n}: {d}" if d else f"- {n}" for n, d in types.items())
     prompt = (
         "/no_think\n"
-        "Classify the following transcript excerpt into exactly one recording type.\n\n"
-        f"Available types: {types_str}\n\n"
-        f"TRANSCRIPT EXCERPT:\n{excerpt}\n\n"
+        "Classify the recording below into exactly one type. The excerpts are from the\n"
+        "start, middle and end of the same recording.\n\n"
+        f"Available types:\n{types_block}\n\n"
+        f"TRANSCRIPT EXCERPTS:\n{excerpt}\n\n"
         f"Reply with ONLY the type name ({types_str})."
     )
-    result = _ollama_quick(prompt, cfg, num_ctx=2048).strip().lower()
-    answer = result.split()[0] if result else ""
+    result = _ollama_quick(prompt, cfg, num_ctx=4096).strip().lower()
+    answer = re.sub(r"[^a-z0-9]", "", result.split()[0]) if result else ""
     if answer in available:
         return answer
     for t in available:
@@ -224,7 +259,7 @@ def _ollama_quick(prompt: str, cfg: dict, num_ctx: int = 4096) -> str:
         "prompt": prompt,
         "stream": False,
         "keep_alive": "10m",
-        "options": {"num_ctx": num_ctx},
+        "options": {"num_ctx": num_ctx, "temperature": 0},  # same answer every run
     }).encode()
     req = urllib.request.Request(
         f"{oc['host']}/api/generate",
