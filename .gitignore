@@ -4,6 +4,9 @@ input/*
 output/*
 !output/.gitkeep
 p1_state.json
+processed.json
+processed.json.tmp
+processed.corrupt-*.json
 logs/
 
 # Local scratch / tooling state

@@ -28,18 +28,19 @@ whisper:
 ollama:
   host: http://localhost:11434
 
-  # Models you have installed:
-  #   qwen3-coder:30b      ← best quality (18 GB)
-  #   qwen3-coder-cc:latest
-  #   llava-llama3:latest  ← faster fallback
-  model: qwen3-coder:30b
+  # Models you have installed (`ollama list` to check):
+  #   qwen3:30b-a3b-instruct-2507-q4_K_M  ← best quality (18.5 GB, 256k ctx)
+  #   qwen3.8:27b-mtp-q4_K_M
+  #   qwen3.8-cc:latest
+  model: qwen3:30b-a3b-instruct-2507-q4_K_M
 
   # Max seconds to wait for a response (large models are slow)
   timeout: 600
 
-  # Context window in tokens. 32768 handles ~2-hour meetings.
-  # Increase to 65536 for very long recordings if your model supports it.
-  num_ctx: 32768
+  # Context window in tokens (~11k tokens per hour of speech).
+  # Ollama silently drops the start of a prompt that exceeds this.
+  # 65536 covers ~5-hour sessions; costs ~6 GB VRAM of KV cache.
+  num_ctx: 65536
 
 output:
   # Append the full transcript to the markdown file
