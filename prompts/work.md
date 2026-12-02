@@ -58,4 +58,5 @@ Rules:
 - Focus on outcomes and decisions, not word-for-word dialogue
 - Extract actual names from the transcript; if unclear use "Speaker A / B"
 - Note inconclusive items explicitly ("To be revisited next meeting")
+- Never use em dashes (—) anywhere, including the title. Use a hyphen, comma, colon or parentheses instead.
 - Output ONLY the Markdown. No preamble, no explanation, no commentary.

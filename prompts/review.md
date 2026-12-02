@@ -66,5 +66,6 @@ Rules:
 - Only assign a Status that was stated or is unambiguous from what was said; otherwise
   write "Not stated"
 - Keep numbers, dates, release names, and OKR wording exactly as stated
-- Do not smooth over bad news — record risks as plainly as they were raised
+- Do not smooth over bad news - record risks as plainly as they were raised
+- Never use em dashes (—) anywhere, including the title. Use a hyphen, comma, colon or parentheses instead.
 - Output ONLY the Markdown. No preamble, no explanation, no commentary.

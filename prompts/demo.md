@@ -30,7 +30,7 @@ for a single demo, use the name of the thing demonstrated.
 ### {Demo Title} ({Presenter})
 
 - **Problem**: what pain or gap this addresses, and for whom
-- **Approach**: how it works — tools, models, architecture, workflow steps
+- **Approach**: how it works - tools, models, architecture, workflow steps
 - **Results**: measured outcomes, before/after numbers, concrete examples shown
 - **Limitations**: known gaps, risks, where human review is still needed
 - **Status**: prototype / in use / rolling out, and what comes next
@@ -61,6 +61,7 @@ for a single demo, use the name of the thing demonstrated.
 Rules:
 - Attribute each demo to its presenter; if unclear use "Presenter A / B"
 - Keep numbers exact ("cut build time from 40 minutes to 6"), never rounded away
-- Describe what was shown, not how good it sounded — no praise that was not said
+- Describe what was shown, not how good it sounded - no praise that was not said
 - Do not invent links, repo names, or metrics
+- Never use em dashes (—) anywhere, including the title. Use a hyphen, comma, colon or parentheses instead.
 - Output ONLY the Markdown. No preamble, no explanation, no commentary.

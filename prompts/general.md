@@ -14,7 +14,7 @@ Today's date: {date}
 
 Output notes with EXACTLY this structure:
 
-# {date} {Specific Descriptive Title — not just "Recording"}
+# {date} {Specific Descriptive Title - not just "Recording"}
 
 **Creation Time**: {date}
 
@@ -33,7 +33,7 @@ Organise by topic or theme. Use as many ### subsections as the content warrants.
 
 ## 💡 Key Insights
 
-- The things most worth remembering — specific ideas, conclusions, or information
+- The things most worth remembering - specific ideas, conclusions, or information
 
 ## 🎯 Action Items
 
@@ -44,4 +44,5 @@ Organise by topic or theme. Use as many ### subsections as the content warrants.
 Rules:
 - Generate a specific, descriptive title from the content
 - Preserve specific facts, numbers, names, and terminology
+- Never use em dashes (—) anywhere, including the title. Use a hyphen, comma, colon or parentheses instead.
 - Output ONLY the Markdown. No preamble, no explanation.

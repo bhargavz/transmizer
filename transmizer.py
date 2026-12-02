@@ -2,6 +2,7 @@
 """transmizer — local audio transcription + summarization"""
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -326,7 +327,7 @@ def merge_transcripts(pairs: list[tuple[Path, str]]) -> str:
     for i, (path, text) in enumerate(pairs, 1):
         ts = parse_filename_timestamp(path.stem)
         ts_str = ts.strftime("%H:%M") if ts else path.name
-        parts.append(f"[Recording {i}/{total} — {path.name} ({ts_str})]\n{text}")
+        parts.append(f"[Recording {i}/{total} - {path.name} ({ts_str})]\n{text}")
     return "\n\n[--- Recording break (recorder limit reached) ---]\n\n".join(parts)
 
 
@@ -385,6 +386,10 @@ def transcribe_file(audio_path: Path, model, cfg: dict) -> tuple[str, float]:
     kwargs: dict = {"beam_size": 5, "condition_on_previous_text": False}
     if w.get("language"):
         kwargs["language"] = w["language"]
+    if w.get("task") == "translate":
+        # Speech in any language → English text. Needs a multilingual model (no ".en").
+        # multilingual=True re-detects the language per segment, for mixed-language audio.
+        kwargs.update(task="translate", multilingual=True)
 
     print(f"  Transcribing {audio_path.name}...", end=" ", flush=True)
     t0 = time.time()
@@ -429,6 +434,10 @@ def _transcribe_parallel(
     kwargs: dict = {"beam_size": 5}
     if w.get("language"):
         kwargs["language"] = w["language"]
+    if w.get("task") == "translate":
+        # Speech in any language → English text. Needs a multilingual model (no ".en").
+        # multilingual=True re-detects the language per segment, for mixed-language audio.
+        kwargs.update(task="translate", multilingual=True)
 
     def _run(slot: int, path: Path) -> tuple[Path, str]:
         t0 = time.time()
@@ -486,7 +495,22 @@ def summarize(transcript: str, meeting_type: str, date: str, cfg: dict) -> str:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             result = json.loads(resp.read())
         print(f"done. ({time.time() - t0:.0f}s)")
-        return result["response"].strip()
+        return no_em_dashes(result["response"].strip())
+    except urllib.error.HTTPError as e:
+        # Ollama is up but rejected the request — most often a model that isn't pulled.
+        try:
+            detail = json.loads(e.read()).get("error", "")
+        except Exception:
+            detail = ""
+        if e.code == 404:
+            print(
+                f"\nERROR: Ollama has no model '{model}'.  {detail}\n"
+                f"  Run `ollama list` and set ollama.model in config.yaml (or `ollama pull {model}`).",
+                file=sys.stderr,
+            )
+        else:
+            print(f"\nERROR: Ollama returned HTTP {e.code}.  {detail}", file=sys.stderr)
+        return ""
     except urllib.error.URLError as e:
         print(f"\nERROR: Cannot reach Ollama at {host}.\n  Is Ollama running?  {e}", file=sys.stderr)
         return ""
@@ -497,7 +521,13 @@ def summarize(transcript: str, meeting_type: str, date: str, cfg: dict) -> str:
 
 # ─── output assembly ──────────────────────────────────────────────────────────
 
+def no_em_dashes(text: str) -> str:
+    """Notes never contain em dashes (user preference); prompts ask for this too."""
+    return text.replace(" — ", " - ").replace("—", "-")
+
+
 def assemble_output(summary: str, transcript: str, cfg: dict) -> str:
+    summary, transcript = no_em_dashes(summary), no_em_dashes(transcript)
     parts = [summary]
     if cfg["output"]["include_transcript"]:
         if cfg["output"]["transcript_collapsible"]:
@@ -512,17 +542,22 @@ def assemble_output(summary: str, transcript: str, cfg: dict) -> str:
     return "".join(parts)
 
 
+def dated_name(date_str: str, stem: str) -> str:
+    """'<date> <stem>', without doubling a date the stem already starts with."""
+    return stem if stem.startswith(date_str) else f"{date_str} {stem}"
+
+
 def derive_output_path(summary: str, anchor: Path, date_str: str, output_dir: Path) -> Path:
     m = re.search(r"^#\s+(.{6,})", summary, re.MULTILINE)
     if m:
-        title = m.group(1).strip()
+        title = no_em_dashes(m.group(1).strip())
         safe = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "", title)[:100].rstrip(". ")
         base = f"{safe}.md"
     else:
         stem = anchor.stem
         for _, p in TYPE_PATTERNS.items():
             stem = p.sub("", stem).strip("_- ")
-        base = f"{date_str} {stem}.md"
+        base = f"{dated_name(date_str, stem)}.md"
 
     path = output_dir / base
     if path.exists():
@@ -531,6 +566,195 @@ def derive_output_path(summary: str, anchor: Path, date_str: str, output_dir: Pa
             if not candidate.exists():
                 return candidate
     return path
+
+
+# ─── processed-file ledger ────────────────────────────────────────────────────
+
+LEDGER_PATH = Path(__file__).parent / "processed.json"
+_FP_CHUNK = 1 << 20
+# Statuses that mean "do not process again". "transcript" (transcribed but not
+# summarised) only counts when the run itself is transcript-only.
+_SKIP_STATUSES = {"done", "empty", "marked"}
+
+
+def file_fingerprint(path: Path) -> str:
+    """Identify an audio file by content, so renaming or moving it changes nothing."""
+    size = path.stat().st_size
+    h = hashlib.sha1(str(size).encode())
+    with path.open("rb") as f:
+        if size <= 2 * _FP_CHUNK:
+            h.update(f.read())
+        else:
+            h.update(f.read(_FP_CHUNK))
+            f.seek(-_FP_CHUNK, os.SEEK_END)
+            h.update(f.read(_FP_CHUNK))
+    return h.hexdigest()
+
+
+def load_ledger() -> dict:
+    try:
+        return json.loads(LEDGER_PATH.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except json.JSONDecodeError:
+        aside = LEDGER_PATH.with_name(f"processed.corrupt-{int(time.time())}.json")
+        LEDGER_PATH.replace(aside)
+        print(f"WARNING: {LEDGER_PATH.name} was unreadable; moved to {aside.name}.", file=sys.stderr)
+        return {}
+
+
+def save_ledger(ledger: dict) -> None:
+    tmp = LEDGER_PATH.with_name(LEDGER_PATH.name + ".tmp")
+    tmp.write_text(json.dumps(ledger, indent=2, ensure_ascii=False), encoding="utf-8")
+    tmp.replace(LEDGER_PATH)
+
+
+def _format_twins(f: Path) -> list[Path]:
+    """Other audio files with the same stem (e.g. the .opus next to a converted .wav)."""
+    try:
+        return [p for p in f.parent.iterdir()
+                if p != f and p.stem == f.stem and p.suffix.lower() in AUDIO_EXTS]
+    except OSError:
+        return []
+
+
+def record_processed(
+    files: list[Path],
+    status: str,
+    output: Path | None = None,
+    mtype: str | None = None,
+    transcript: Path | None = None,
+) -> None:
+    """Remember the outcome for each audio file. Best effort: never fails a run."""
+    try:
+        ledger = load_ledger()
+        now = datetime.now().isoformat(timespec="seconds")
+        for f in files:
+            entry = {
+                "name": f.name,
+                "path": str(f.resolve()),
+                "size": f.stat().st_size,
+                "status": status,
+                "type": mtype,
+                "output": str(output.resolve()) if output else None,
+                "transcript": str(transcript.resolve()) if transcript else None,
+                "processed_at": now,
+            }
+            if len(files) > 1:
+                entry["merged_with"] = [o.name for o in files if o != f]
+            ledger[file_fingerprint(f)] = entry
+            # Only one format per stem is ever processed; remember the others too
+            # so they are not picked up later if the processed copy is removed.
+            for twin in _format_twins(f):
+                ledger[file_fingerprint(twin)] = {
+                    **entry, "name": twin.name, "path": str(twin.resolve()),
+                    "size": twin.stat().st_size, "twin_of": f.name,
+                }
+        save_ledger(ledger)
+    except OSError as exc:
+        print(f"  WARNING: could not update {LEDGER_PATH.name}: {exc}", file=sys.stderr)
+
+
+def processed_entry(path: Path, ledger: dict, transcript_only: bool = False) -> dict | None:
+    """Return the ledger entry if this file should be skipped, else None."""
+    try:
+        entry = ledger.get(file_fingerprint(path))
+    except OSError:
+        return None
+    if entry and (
+        entry.get("status") in _SKIP_STATUSES
+        or (transcript_only and entry.get("status") == "transcript")
+    ):
+        return entry
+    return None
+
+
+def _same_file_name(stored: str | None, name: str) -> bool:
+    return bool(stored) and Path(stored).name == name
+
+
+def promote_transcript(transcript_path: Path, note_path: Path, mtype: str) -> None:
+    """A saved transcript became a note: record it, and update the audio behind it."""
+    try:
+        ledger = load_ledger()
+        now = datetime.now().isoformat(timespec="seconds")
+        done = {
+            "status": "done", "type": mtype, "output": str(note_path.resolve()),
+            "transcript": str(transcript_path.resolve()), "processed_at": now,
+        }
+        for e in ledger.values():
+            if (_same_file_name(e.get("transcript"), transcript_path.name)
+                    or _same_file_name(e.get("output"), transcript_path.name)):
+                e.update(done)
+        ledger[f"transcript:{transcript_path.name}"] = {"name": transcript_path.name, **done}
+        save_ledger(ledger)
+    except OSError as exc:
+        print(f"  WARNING: could not update {LEDGER_PATH.name}: {exc}", file=sys.stderr)
+
+
+def transcript_summarised(name: str, ledger: dict) -> bool:
+    """True if a note has already been written from this transcript file."""
+    return any(
+        e.get("status") == "done" and _same_file_name(e.get("transcript"), name)
+        for e in ledger.values()
+    )
+
+
+# ─── transcript files ─────────────────────────────────────────────────────────
+
+TRANSCRIPTS_SUBDIR = "transcripts"
+
+
+def transcripts_dir(output_dir: Path) -> Path:
+    """Transcripts live in their own subfolder so the output dir holds only notes."""
+    return output_dir / TRANSCRIPTS_SUBDIR
+
+
+def save_transcript(text: str, output_dir: Path, date_str: str, stem: str, merged: bool = False) -> Path:
+    folder = transcripts_dir(output_dir)
+    folder.mkdir(parents=True, exist_ok=True)
+    out = folder / f"{dated_name(date_str, stem)}{' (merged)' if merged else ''}.transcript.txt"
+    out.write_text(text, encoding="utf-8")
+    print(f"  Transcript saved: {out}")
+    return out
+
+
+def adopt_loose_transcripts(output_dir: Path) -> None:
+    """Move *.transcript.txt files left in the output dir itself into the subfolder."""
+    for loose in sorted(output_dir.glob("*.transcript.txt")):
+        target = transcripts_dir(output_dir) / loose.name
+        if target.exists():
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        loose.replace(target)
+        print(f"Moved {loose.name} → {TRANSCRIPTS_SUBDIR}/")
+
+
+def recording_date(path: Path) -> str:
+    """Date from the filename timestamp, else the file's modified time."""
+    ts = parse_filename_timestamp(path.stem)
+    if ts is None:
+        try:
+            ts = datetime.fromtimestamp(path.stat().st_mtime)
+        except OSError:
+            ts = datetime.now()
+    return ts.strftime("%Y-%m-%d")
+
+
+def print_processed() -> None:
+    ledger = load_ledger()
+    if not ledger:
+        print(f"No processed files recorded yet ({LEDGER_PATH.name} does not exist).")
+        return
+    rows = sorted(ledger.values(), key=lambda e: (e.get("processed_at", ""), e.get("name", "")))
+    for e in rows:
+        out = Path(e["output"]).name if e.get("output") else "-"
+        print(f"{e.get('processed_at', '?'):19}  {e.get('status', '?'):10}  "
+              f"{e.get('type') or '-':10}  {e.get('name', '?')}  →  {out}")
+    counts: dict[str, int] = {}
+    for e in rows:
+        counts[e.get("status", "?")] = counts.get(e.get("status", "?"), 0) + 1
+    print(f"\n{len(rows)} file(s): " + ", ".join(f"{n} {s}" for s, n in sorted(counts.items())))
 
 
 # ─── processing pipelines ─────────────────────────────────────────────────────
@@ -550,35 +774,35 @@ def process_file(
         print("  ERROR: file not found", file=sys.stderr)
         return None
 
-    date_str = (parse_filename_timestamp(audio_path.stem) or datetime.now()).strftime("%Y-%m-%d")
+    date_str = recording_date(audio_path)
 
     transcript, _ = transcribe_file(audio_path, model or load_whisper(cfg), cfg)
     if not transcript.strip():
         print("  WARNING: empty transcript — check the audio file.", file=sys.stderr)
+        record_processed([audio_path], "empty")
         return None
+
+    # Save the transcript first: it is kept either way, and it survives a failed summary.
+    tpath = save_transcript(transcript, output_dir, date_str, audio_path.stem)
 
     mtype = resolve_meeting_type(audio_path, transcript, meeting_type, cfg)
     print(f"  Type: {mtype}")
 
     if transcript_only:
-        output_dir.mkdir(parents=True, exist_ok=True)
-        out = output_dir / f"{date_str} {audio_path.stem}.transcript.txt"
-        out.write_text(transcript, encoding="utf-8")
-        print(f"  Transcript saved: {out}")
-        return out
+        record_processed([audio_path], "transcript", tpath, mtype, tpath)
+        return tpath
 
     summary = summarize(transcript, mtype, date_str, cfg)
     if not summary:
-        output_dir.mkdir(parents=True, exist_ok=True)
-        fallback = output_dir / f"{date_str} {audio_path.stem}.transcript.txt"
-        fallback.write_text(transcript, encoding="utf-8")
-        print(f"  Summarisation failed — transcript saved to {fallback}", file=sys.stderr)
-        return fallback
+        print(f"  Summarisation failed — transcript kept at {tpath}", file=sys.stderr)
+        record_processed([audio_path], "transcript", tpath, mtype, tpath)
+        return tpath
 
     output_dir.mkdir(parents=True, exist_ok=True)
     out_path = derive_output_path(summary, audio_path, date_str, output_dir)
     out_path.write_text(assemble_output(summary, transcript, cfg), encoding="utf-8")
     print(f"  ✓ {out_path}")
+    record_processed([audio_path], "done", out_path, mtype, tpath)
     return out_path
 
 
@@ -615,6 +839,8 @@ def process_group(
             pairs.append((f, transcript))
         else:
             print(f"  WARNING: empty transcript for {f.name}", file=sys.stderr)
+            record_processed([f], "empty")
+    files = [f for f, _ in pairs]  # only these contribute to the merged session
 
     if not pairs:
         print("  ERROR: all transcripts empty.", file=sys.stderr)
@@ -645,35 +871,28 @@ def process_group(
             return results[-1]
 
     merged = merge_transcripts(pairs)
-    date_str = datetime.now().strftime("%Y-%m-%d")
+    # Session date: timestamp of the first file if parseable, else its modified time
+    date_str = recording_date(files[0])
+    tpath = save_transcript(merged, output_dir, date_str, files[0].stem, merged=len(pairs) > 1)
+
     mtype = resolve_meeting_type(files[0], merged, meeting_type, cfg)
-
-    # Use timestamp of first file as the session date if parseable
-    first_ts = parse_filename_timestamp(files[0].stem)
-    if first_ts:
-        date_str = first_ts.strftime("%Y-%m-%d")
-
     print(f"\n  Type: {mtype} | Session date: {date_str}")
 
     if transcript_only:
-        output_dir.mkdir(parents=True, exist_ok=True)
-        out = output_dir / f"{date_str} {files[0].stem} (merged).transcript.txt"
-        out.write_text(merged, encoding="utf-8")
-        print(f"  Transcript saved: {out}")
-        return out
+        record_processed(files, "transcript", tpath, mtype, tpath)
+        return tpath
 
     summary = summarize(merged, mtype, date_str, cfg)
     if not summary:
-        output_dir.mkdir(parents=True, exist_ok=True)
-        fallback = output_dir / f"{date_str} {files[0].stem} (merged).transcript.txt"
-        fallback.write_text(merged, encoding="utf-8")
-        print(f"  Summarisation failed — transcript saved to {fallback}", file=sys.stderr)
-        return fallback
+        print(f"  Summarisation failed — transcript kept at {tpath}", file=sys.stderr)
+        record_processed(files, "transcript", tpath, mtype, tpath)
+        return tpath
 
     output_dir.mkdir(parents=True, exist_ok=True)
     out_path = derive_output_path(summary, files[0], date_str, output_dir)
     out_path.write_text(assemble_output(summary, merged, cfg), encoding="utf-8")
     print(f"  ✓ {out_path}")
+    record_processed(files, "done", out_path, mtype, tpath)
     return out_path
 
 
@@ -685,7 +904,7 @@ def process_transcript_file(
     cfg: dict,
     meeting_type: str | None = None,
 ) -> Path | None:
-    """Re-summarize a .transcript.txt file that was previously saved."""
+    """Summarise a saved .transcript.txt file. The transcript itself is kept."""
     print(f"\n{'─' * 60}")
     print(f"▶ {transcript_path.name}")
 
@@ -700,6 +919,10 @@ def process_transcript_file(
                  transcript_path.name, re.I)
     if m:
         date_str, stem = m.group(1), m.group(2)
+        # A timestamp in the recording's own name beats the date prefix
+        ts = parse_filename_timestamp(stem)
+        if ts:
+            date_str = ts.strftime("%Y-%m-%d")
     else:
         date_str = datetime.now().strftime("%Y-%m-%d")
         stem = transcript_path.stem
@@ -721,7 +944,7 @@ def process_transcript_file(
     output_dir.mkdir(parents=True, exist_ok=True)
     out_path = derive_output_path(summary, anchor, date_str, output_dir)
     out_path.write_text(assemble_output(summary, transcript, cfg), encoding="utf-8")
-    transcript_path.unlink()  # remove the .transcript.txt now that we have the .md
+    promote_transcript(transcript_path, out_path, mtype)
     print(f"  ✓ {out_path}")
     return out_path
 
@@ -734,6 +957,7 @@ def watch_mode(
     cfg: dict,
     meeting_type: str | None,
     transcript_only: bool,
+    force: bool = False,
 ) -> None:
     try:
         from watchdog.observers import Observer
@@ -754,6 +978,9 @@ def watch_mode(
             in_flight.add(path)
             time.sleep(1.0)
             try:
+                if not force and processed_entry(path, load_ledger(), transcript_only):
+                    print(f"  Skipping {path.name} — already processed (--force to redo).")
+                    return
                 process_file(path, output_dir, cfg, meeting_type, transcript_only)
             except Exception as exc:
                 print(f"  ERROR: {exc}", file=sys.stderr)
@@ -784,8 +1011,10 @@ def main() -> None:
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=dedent("""\
             Examples:
-              python transmizer.py                         # process all files in input/
+              python transmizer.py                         # process what is new in input/
               python transmizer.py meeting.mp3             # process a specific file
+              python transmizer.py --processed             # list what has been processed
+              python transmizer.py --force meeting.mp3     # process again anyway
               python transmizer.py --type medical appt.m4a
               python transmizer.py --watch                 # watch input/ for new files
               python transmizer.py --transcript-only       # transcribe without summarising
@@ -819,6 +1048,17 @@ def main() -> None:
         "--whisper-model",
         metavar="MODEL",
         help="Whisper model: tiny.en / base.en / small.en / medium.en / large-v3",
+    )
+    parser.add_argument(
+        "--translate",
+        action="store_true",
+        help="Translate non-English speech to English while transcribing "
+             "(use with a multilingual model, e.g. --whisper-model large-v3)",
+    )
+    parser.add_argument(
+        "--language",
+        metavar="CODE",
+        help="Spoken language code (e.g. hi, gu, es); default is auto-detect",
     )
     parser.add_argument(
         "--ollama-model",
@@ -861,18 +1101,45 @@ def main() -> None:
     parser.add_argument(
         "--summarize-transcripts",
         action="store_true",
-        help="Re-summarize *.transcript.txt files in the output dir (no re-transcription)",
+        help="Summarise saved transcripts in <output>/transcripts that have no note yet "
+             "(no re-transcription)",
     )
     parser.add_argument(
         "--skip-processed",
         action="store_true",
-        help="Skip input files whose stem already has output in the output dir",
+        help="Also skip input files whose name appears in an output filename "
+             "(for files processed before processed.json existed)",
+    )
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="Process files even if processed.json says they are already done",
+    )
+    parser.add_argument(
+        "--mark-processed",
+        action="store_true",
+        help="Record the given files (or everything in input/) as processed without running them",
+    )
+    parser.add_argument(
+        "--processed",
+        action="store_true",
+        help="List the files recorded in processed.json and exit",
     )
     args = parser.parse_args()
+
+    if args.processed:
+        print_processed()
+        return
 
     cfg = load_config(args.config)
     if args.whisper_model:
         cfg["whisper"]["model"] = args.whisper_model
+    if args.translate:
+        if cfg["whisper"]["model"].endswith(".en"):
+            parser.error("--translate needs a multilingual model, e.g. --whisper-model large-v3")
+        cfg["whisper"]["task"] = "translate"
+    if args.language:
+        cfg["whisper"]["language"] = args.language
     if args.ollama_model:
         cfg["ollama"]["model"] = args.ollama_model
     if args.no_transcript:
@@ -884,15 +1151,27 @@ def main() -> None:
     do_merge = not args.no_merge
 
     if args.watch:
-        watch_mode(Path("input"), args.output, cfg, args.type, args.transcript_only)
+        watch_mode(Path("input"), args.output, cfg, args.type, args.transcript_only, args.force)
         return
 
     # Re-summarize existing transcripts without re-transcribing
     if args.summarize_transcripts:
-        transcript_files = sorted(args.output.glob("*.transcript.txt"))
+        adopt_loose_transcripts(args.output)
+        tdir = transcripts_dir(args.output)
+        transcript_files = sorted(tdir.glob("*.transcript.txt"))
         if not transcript_files:
-            print(f"No *.transcript.txt files found in {args.output}/")
+            print(f"No *.transcript.txt files found in {tdir}/")
             sys.exit(0)
+        if not args.force:
+            ledger = load_ledger()
+            todo = [t for t in transcript_files if not transcript_summarised(t.name, ledger)]
+            if len(todo) < len(transcript_files):
+                print(f"Skipping {len(transcript_files) - len(todo)} transcript(s) that "
+                      "already have a note (--force to redo).")
+            transcript_files = todo
+            if not transcript_files:
+                print("Nothing new to summarise.")
+                sys.exit(0)
         print(f"Found {len(transcript_files)} transcript file(s) to summarise.")
         errors: list[tuple] = []
         for tf in transcript_files:
@@ -925,6 +1204,27 @@ def main() -> None:
 
     audio_files = dedup_by_stem(audio_files)
 
+    if args.mark_processed:
+        present = [f for f in audio_files if f.exists()]
+        for f in present:
+            record_processed([f], "marked")
+        print(f"Marked {len(present)} file(s) as processed in {LEDGER_PATH.name}.")
+        return
+
+    # Skip files that processed.json already has an outcome for
+    skipped_known = 0
+    if not args.force:
+        ledger = load_ledger()
+        fresh = [
+            f for f in audio_files
+            if not (f.exists() and processed_entry(f, ledger, args.transcript_only))
+        ]
+        skipped_known = len(audio_files) - len(fresh)
+        audio_files = fresh
+        if skipped_known:
+            print(f"Skipping {skipped_known} already-processed file(s) "
+                  "(--processed to list, --force to redo).")
+
     # Skip files whose stem already appears in any output filename
     if args.skip_processed and args.output.exists():
         existing = {f.name for f in args.output.iterdir()}
@@ -937,7 +1237,7 @@ def main() -> None:
             print(f"Skipping {skipped} already-processed file(s).")
 
     if not audio_files:
-        print("No audio files found.")
+        print("Nothing new to process." if skipped_known else "No audio files found.")
         sys.exit(0)
 
     errors: list[tuple] = []

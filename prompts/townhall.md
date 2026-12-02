@@ -26,7 +26,7 @@ For the title, use the event's own name if it is said; otherwise describe it.
 
 ## 📣 Key Announcements
 
-- New decisions, launches, organisational changes, policy or process changes —
+- New decisions, launches, organisational changes, policy or process changes -
   one bullet each, stated as a fact
 
 ## 📒 Topics Covered
@@ -40,13 +40,13 @@ For the title, use the event's own name if it is said; otherwise describe it.
 
 ## 📊 Numbers Cited
 
-- **{Metric}**: value — context (period, comparison, source)
+- **{Metric}**: value - context (period, comparison, source)
 
 (Omit this section entirely if no figures were given.)
 
 ## 📆 Dates and Deadlines
 
-- **{Date}** — what is due or happening, and who it applies to
+- **{Date}** - what is due or happening, and who it applies to
 
 (Omit this section entirely if none were mentioned.)
 
@@ -65,7 +65,8 @@ For the title, use the event's own name if it is said; otherwise describe it.
 
 Rules:
 - Third-person objective; attribute statements to the speaker who made them
-- Never leave a heading or field empty — omit it instead
+- Never leave a heading or field empty - omit it instead
 - Keep figures, product names, and dates exactly as stated
 - Separate what was announced as decided from what was described as intended or possible
+- Never use em dashes (—) anywhere, including the title. Use a hyphen, comma, colon or parentheses instead.
 - Output ONLY the Markdown. No preamble, no explanation, no commentary.

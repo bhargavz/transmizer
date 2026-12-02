@@ -2,7 +2,7 @@
 /no_think
 You are documenting a brainstorming or requirements session. Turn the transcript below
 into notes that preserve every distinct idea, who proposed it, and where the group
-landed — so nothing has to be re-discussed next time.
+landed - so nothing has to be re-discussed next time.
 
 Today's date: {date}
 
@@ -78,6 +78,7 @@ Generate a specific title from the subject being designed or decided.
 Rules:
 - Attribute every idea to the person who raised it; if unclear use "Speaker A / B"
 - Do not invent ideas, tiers, or consensus that the transcript does not support
-- Keep disagreement visible — record the dissenting view, not just the outcome
+- Keep disagreement visible - record the dissenting view, not just the outcome
 - Preserve specific names of systems, tools, limits, and numbers
+- Never use em dashes (—) anywhere, including the title. Use a hyphen, comma, colon or parentheses instead.
 - Output ONLY the Markdown. No preamble, no explanation, no commentary.

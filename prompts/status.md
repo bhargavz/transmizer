@@ -26,7 +26,7 @@ For the title, use the meeting's own name if it is said (e.g. "Weekly Kickoff",
 
 ## 🎯 Team Milestones
 
-- Milestones reached, shipped, or declared at risk since the last meeting — with the
+- Milestones reached, shipped, or declared at risk since the last meeting - with the
   numbers and dates that were given
 
 ## 📈 Progress Tracking
@@ -43,7 +43,7 @@ person by person instead, use one ### subsection per person.)
 
 ## 🚧 Risks and Blockers
 
-- **{Risk or blocker}** — impact, who is affected, what is needed to unblock, owner
+- **{Risk or blocker}** - impact, who is affected, what is needed to unblock, owner
 
 (Omit this section entirely if none were raised.)
 
@@ -76,7 +76,8 @@ Rules:
   write "Not stated"
 - Keep small talk out unless it carries a scheduling fact (leave, travel, office days)
 - Use only names actually spoken in the transcript; if a speaker is never named, write
-  "Speaker A / B" — never invent a name
+  "Speaker A / B" - never invent a name
 - Be concrete: "Reduced false positives from 4.1% to 2.8% on the March corpus", not
   "Improved accuracy"
+- Never use em dashes (—) anywhere, including the title. Use a hyphen, comma, colon or parentheses instead.
 - Output ONLY the Markdown. No preamble, no explanation, no commentary.

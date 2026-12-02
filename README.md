@@ -4,16 +4,17 @@ Local audio transcription + summarization. Drop recordings in, get structured ma
 
 ## How it works
 
-1. **Transcribe** — [faster-whisper](https://github.com/SYSTRAN/faster-whisper) (OpenAI Whisper running locally) converts audio to text
-2. **Classify** — meeting type is inferred from the transcript automatically (or you can force it)
-3. **Summarize** — [Ollama](https://ollama.com) runs a local LLM against a prompt template from `prompts/`
-4. **Output** — a structured markdown file lands in `output/`
+1. **Transcribe** - [faster-whisper](https://github.com/SYSTRAN/faster-whisper) (OpenAI Whisper running locally) converts audio to text
+2. **Classify** - meeting type is inferred from the transcript automatically (or you can force it)
+3. **Summarize** - [Ollama](https://ollama.com) runs a local LLM against a prompt template from `prompts/`
+4. **Output** - a structured markdown note lands in `output/`, its raw transcript in `output/transcripts/`
+5. **Remember** - the recording is logged in `processed.json`, so it is never processed twice
 
 ## Requirements
 
 - Python 3.11+
-- [ffmpeg](https://ffmpeg.org) on your PATH — `winget install ffmpeg`
-- [Ollama](https://ollama.com) running with at least one model pulled — `ollama pull llama3.2`
+- [ffmpeg](https://ffmpeg.org) on your PATH - `winget install ffmpeg`
+- [Ollama](https://ollama.com) running with at least one model pulled - `ollama pull llama3.2`
 
 ```bash
 pip install -r requirements.txt
@@ -34,16 +35,40 @@ python transmizer.py --type medical appointment.wav
 # Watch input/ and process new files as they arrive
 python transmizer.py --watch
 
-# Transcribe only — no summarization
+# Transcribe only - no summarization
 python transmizer.py --transcript-only
 
 # Don't append the raw transcript to the output
 python transmizer.py --no-transcript
+
+# Non-English or mixed-language recording: translate to English while transcribing
+# (needs a multilingual model; large-v3 is a ~3 GB download the first time)
+python transmizer.py --translate --whisper-model large-v3 family.ogg
+
+# Write notes for saved transcripts that don't have one yet (no re-transcription)
+python transmizer.py --summarize-transcripts
 ```
+
+## Processed-file log
+
+Every recording transmizer handles is recorded in `processed.json`, and later runs (including `--watch`) skip anything already in it - so `python transmizer.py` only ever picks up what is new in `input/`.
+
+```bash
+python transmizer.py --processed              # list what has been processed, and where it went
+python transmizer.py --force recording.m4a    # process again anyway
+python transmizer.py --mark-processed         # record everything in input/ as done without running it
+```
+
+- Files are recognised by content (size + a hash of the first and last MiB), not by name, so renaming or moving a recording does not cause a rerun, and a note you have moved out of `output/` is not regenerated.
+- Each entry keeps the status (`done`, `transcript`, `empty`, `marked`), meeting type, note path, transcript path, and the other files it was merged with.
+- A recording that was transcribed but not summarised (`--transcript-only`, or Ollama was down) is `transcript`: its transcript waits in `output/transcripts/` and `--summarize-transcripts` finishes it without transcribing again.
+- Transcripts are kept after the note is written. `--summarize-transcripts --force` rewrites the notes for all of them, e.g. after changing a prompt template.
+- When the same recording exists in two formats (`x.wav` and `x.opus`), one is processed and both are recorded.
+- `--skip-processed` is the older filename-based check; it is only useful for files handled before `processed.json` existed.
 
 ## HiDock P1 auto-sync
 
-`p1_sync.py` pulls recordings straight off a HiDock P1 over USB (the same protocol hinotes.com uses, no browser needed) and runs each one through transmizer. The device is only read from — nothing on it is changed or deleted.
+`p1_sync.py` pulls recordings straight off a HiDock P1 over USB (the same protocol hinotes.com uses, no browser needed) and runs each one through transmizer. The device is only read from - nothing on it is changed or deleted.
 
 ```bash
 python p1_sync.py            # sync once now
@@ -63,10 +88,10 @@ python p1_sync.py --watch    # stay running; sync whenever the P1 is plugged in
 
 ## Smart merge (for split recordings)
 
-When multiple files are detected, transmizer automatically groups them by timestamp and merges them into one session. The merge happens at the audio level — ffmpeg concatenates the files before transcription, so Whisper sees the full context without artificial breaks.
+When multiple files are detected, transmizer automatically groups them by timestamp and merges them into one session. The merge happens at the audio level - ffmpeg concatenates the files before transcription, so Whisper sees the full context without artificial breaks.
 
 ```bash
-# Merge is the default — just run it
+# Merge is the default - just run it
 python transmizer.py
 
 # Opt out: process each file independently
@@ -79,7 +104,7 @@ python transmizer.py --merge-gap 30
 python transmizer.py --merge-llm-check
 ```
 
-Files are grouped by the timestamp in their filename (e.g. `20240130024338.wav`) or their modification time. Files within the gap window are treated as one session. ffmpeg must be on your PATH for audio-level merging — install with `winget install ffmpeg`.
+Files are grouped by the timestamp in their filename (e.g. `20240130024338.wav`) or their modification time. Files within the gap window are treated as one session. ffmpeg must be on your PATH for audio-level merging - install with `winget install ffmpeg`.
 
 ## Meeting types
 
@@ -122,10 +147,10 @@ prompts/
   general.md     catch-all fallback
 ```
 
-Edit these freely — they're plain markdown with two placeholders:
+Edit these freely - they're plain markdown with two placeholders:
 
-- `{date}` — the recording date (YYYY-MM-DD)
-- `{transcript}` — the full transcript text
+- `{date}` - the recording date (YYYY-MM-DD)
+- `{transcript}` - the full transcript text
 
 **Adding a new type:** create `prompts/lecture.md` and the LLM classifier will automatically start detecting and routing to it. Start the file with a one-line hint so the classifier knows when to pick it; the line is removed before the prompt is sent for summarisation:
 
@@ -172,7 +197,7 @@ Drop `.en` suffix for non-English audio.
 
 ## Output format
 
-Each run produces one markdown file per session in `output/`. The filename comes from the H1 heading the LLM generates. Example for a work meeting:
+Each run produces one markdown file per session in `output/`, plus the plain transcript as `output/transcripts/<date> <recording name>.transcript.txt`. The note's filename comes from the H1 heading the LLM generates; its date comes from the timestamp in the recording's filename, or the file's modified date when there is none. Example for a work meeting:
 
 ```markdown
 # 2024-01-30 Platform Team Weekly Sync
